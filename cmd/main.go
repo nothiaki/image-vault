@@ -40,7 +40,9 @@ func main() {
 		log.Fatalf("Error when create s3 bucket instance: %v", err)
 	}
 
-	http.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
     file, header, err := r.FormFile("file")
     if err != nil {
       http.Error(w, "failed to get file from form: " + err.Error(), http.StatusBadRequest)
@@ -87,7 +89,7 @@ func main() {
 		}
 	})
 
-	http.HandleFunc("GET /images", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /images", func(w http.ResponseWriter, r *http.Request) {
 		objs, err := storage.S3Client.ListObjectsV2(
 			ctx,
 			&s3.ListObjectsV2Input{
@@ -114,7 +116,7 @@ func main() {
 		}
 	})
 
-	if err := http.ListenAndServe(":8080", nil); err != nil {
+	if err := http.ListenAndServe(":8080", enableCORS(mux)); err != nil {
 		log.Fatalf("Error when create erving http server: %v", err)
 	}
 }
@@ -126,3 +128,17 @@ func GenKey() string {
 	return base64.URLEncoding.EncodeToString(b)[:n]
 }
 
+func enableCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
