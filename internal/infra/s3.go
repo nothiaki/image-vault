@@ -29,17 +29,20 @@ func NewS3Storage(ctx context.Context) (*S3Storage, error) {
 	}
 
 	s3Client := s3.NewFromConfig(sdkConfig, func(o *s3.Options) {
+		o.UsePathStyle = true
 		o.BaseEndpoint = aws.String("http://localhost:4566/")
 	})
 
 	return &S3Storage{S3Client: s3Client}, nil
 }
 
-func (str *S3Storage) UploadFile(ctx context.Context, bucketName string, objectKey string, r io.Reader) error {
+func (str *S3Storage) UploadFile(ctx context.Context, bucketName string, objectKey string, r io.Reader, ct string) error {
 	_, err := str.S3Client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(objectKey),
 		Body:   r,
+		ACL: "public-read",
+		ContentType: aws.String(ct),
 	})
 	if err != nil {
 		var apiErr smithy.APIError

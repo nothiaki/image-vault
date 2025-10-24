@@ -2,12 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/ses"
+  sesTypes "github.com/aws/aws-sdk-go-v2/service/ses/types"
 	"github.com/nothiaki/image-vault/internal/infra"
+
 )
 
 func main() {
@@ -16,6 +23,11 @@ func main() {
 	storage, err := infra.NewS3Storage(ctx)
 	if err != nil {
 		log.Fatalf("Error when create s3 client instance: %v", err)
+	}
+
+	email, err := infra.NewSesClient(ctx)
+	if err != nil {
+		log.Fatalf("Error when create ses client instance: %v", err)
 	}
 
 	_, err = storage.S3Client.CreateBucket(
@@ -29,26 +41,88 @@ func main() {
 	}
 
 	http.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
-    file, _, err := r.FormFile("file")
+    file, header, err := r.FormFile("file")
     if err != nil {
       http.Error(w, "failed to get file from form: " + err.Error(), http.StatusBadRequest)
       return
     }
     defer file.Close()
 
-		if err = storage.UploadFile(ctx, "images", "abc", file); err != nil {
+		key := GenKey()
+
+		if err = storage.UploadFile(ctx, "images", key, file, header.Header.Get("Content-Type")); err != nil {
       http.Error(w, "failed to upload file" + err.Error(), http.StatusBadRequest)
       return
 		}
-		// send email
+
+		url := fmt.Sprintf("http://localhost:4566/images/%s", key)
+
+		input := &ses.SendEmailInput{
+				Destination: &sesTypes.Destination{
+						ToAddresses: []string{"to@example.com"},
+				},
+				Message: &sesTypes.Message{
+						Body: &sesTypes.Body{
+								Text: &sesTypes.Content{
+										Data: aws.String(url),
+								},
+						},
+						Subject: &sesTypes.Content{
+								Data: aws.String("NO-REPLY"),
+						},
+				},
+				Source: aws.String("ses@example.com"),
+		}
+		_, err = email.SendEmail(ctx, input)
+		if err != nil {
+     	http.Error(w, "failed to send email" + err.Error(), http.StatusBadRequest)
+      return
+		}
+
+		w.WriteHeader(http.StatusCreated)
+
+		if err := json.NewEncoder(w).Encode(url); err != nil {
+      http.Error(w, "failed to send response" + err.Error(), http.StatusBadRequest)
+      return
+		}
 	})
 
-	// http.HandleFunc("/images", func(w http.ResponseWriter, r *http.Request) {
-	// })
+	http.HandleFunc("GET /images", func(w http.ResponseWriter, r *http.Request) {
+		objs, err := storage.S3Client.ListObjectsV2(
+			ctx,
+			&s3.ListObjectsV2Input{
+				Bucket: aws.String("images"),
+			},
+		)
+		if err != nil {
+      http.Error(w, "failed to get images" + err.Error(), http.StatusBadRequest)
+      return
+		}
+
+		urls := []string{}
+
+		for _, e := range objs.Contents {
+			url := fmt.Sprintf("http://localhost:4566/images/%s", *e.Key)
+			urls = append(urls, url)
+		}
+
+		w.WriteHeader(http.StatusOK)
+
+		if err := json.NewEncoder(w).Encode(urls); err != nil {
+      http.Error(w, "failed to send response" + err.Error(), http.StatusBadRequest)
+      return
+		}
+	})
 
 	if err := http.ListenAndServe(":8080", nil); err != nil {
 		log.Fatalf("Error when create erving http server: %v", err)
 	}
 }
 
+func GenKey() string {
+	n := 9
+	b := make([]byte, n)
+	rand.Read(b)
+	return base64.URLEncoding.EncodeToString(b)[:n]
+}
 
